@@ -1,0 +1,145 @@
+name: Update Homebrew cask
+
+on:
+  workflow_run:
+    workflows:
+      - Build and publish ACRDP
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: Release tag to publish to Homebrew, for example v2.2.4
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: homebrew-acrdp-client
+  cancel-in-progress: false
+
+jobs:
+  update-cask:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      TAP_REPO: accloud-proj/homebrew-accloud-tool
+      CASK_PATH: Casks/acrdp-client.rb
+      SOURCE_REPO: ${{ github.repository }}
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download release tag
+        if: github.event_name == 'workflow_run'
+        uses: actions/download-artifact@v4
+        with:
+          name: homebrew-release-tag
+          path: release-metadata
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Resolve release tag
+        id: release
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$HOMEBREW_TAP_TOKEN" ]]; then
+            echo 'Missing secret: HOMEBREW_TAP_TOKEN' >&2
+            exit 1
+          fi
+          if [[ "$EVENT_NAME" == 'workflow_run' ]]; then
+            tag="$(< release-metadata/release-tag)"
+          else
+            tag="$INPUT_TAG"
+          fi
+          if [[ ! "$tag" =~ ^v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)(-rc([1-9][0-9]{0,2}))?$ ]] || [[ "${BASH_REMATCH[5]:-}" == 999 ]]; then
+            echo "Invalid release tag: $tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Download release checksums
+        id: checksums
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p checksums
+          for arch in x64 arm64; do
+            filename="acrdp-client_${VERSION}_macos-${arch}-no-update.dmg"
+            gh release download "$RELEASE_TAG" \
+              --repo "$SOURCE_REPO" \
+              --pattern "${filename}.sha256" \
+              --dir checksums
+            read -r hash recorded_filename extra < "checksums/${filename}.sha256"
+            if [[ ! "$hash" =~ ^[0-9a-f]{64}$ || "$recorded_filename" != "$filename" || -n "${extra:-}" ]]; then
+              echo "Invalid checksum file for $filename" >&2
+              exit 1
+            fi
+            echo "$arch=$hash" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Checkout Homebrew tap
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TAP_REPO }}
+          token: ${{ env.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Update cask
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          VERSION: ${{ steps.release.outputs.version }}
+          X64_SHA256: ${{ steps.checksums.outputs.x64 }}
+          ARM64_SHA256: ${{ steps.checksums.outputs.arm64 }}
+        run: |
+          set -euo pipefail
+          cd homebrew-tap
+          mkdir -p "$(dirname "$CASK_PATH")"
+          cat > "$CASK_PATH" <<EOF
+          cask "acrdp-client" do
+            version "${VERSION}"
+            name "AcrdpClient"
+            desc "Acrdp desktop client"
+            homepage "https://pub-store.allcloud.top/acrdp/"
+
+            on_arm do
+              url "https://github.com/${SOURCE_REPO}/releases/download/${RELEASE_TAG}/acrdp-client_${VERSION}_macos-arm64-no-update.dmg"
+              sha256 "${ARM64_SHA256}"
+            end
+
+            on_intel do
+              url "https://github.com/${SOURCE_REPO}/releases/download/${RELEASE_TAG}/acrdp-client_${VERSION}_macos-x64-no-update.dmg"
+              sha256 "${X64_SHA256}"
+            end
+
+            app "AcrdpClient.app"
+          end
+          EOF
+
+      - name: Commit and push cask
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd homebrew-tap
+          git add -- "$CASK_PATH"
+          if git diff --cached --quiet; then
+            echo "Cask is already up to date for $RELEASE_TAG."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Update acrdp-client to $RELEASE_TAG"
+            git push
+          fi
