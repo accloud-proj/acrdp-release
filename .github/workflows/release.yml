@@ -251,7 +251,7 @@ jobs:
             throw 'EAZFUSCATOR_NET_LICENSE is required for release obfuscation.'
           }
 
-          # Use the same cross-platform NuGet integration on every runner.
+          # Use the Eazfuscator NuGet integration and version from the tagged source.
           $env:EAZFUSCATOR_NET_HOME = ''
           'EAZFUSCATOR_NET_HOME=' >> $env:GITHUB_ENV
           $appProject = if ($env:RID -eq 'android-arm64') { 'AcrdpClient.Android/AcrdpClient.Android.csproj' } else { $env:APP_PROJECT }
@@ -261,9 +261,6 @@ jobs:
             if (-not (Test-Path $projectPath -PathType Leaf)) {
               throw "Project to obfuscate was not found: $project"
             }
-            dotnet add $projectPath package Gapotchenko.Eazfuscator.NET --version 2026.2.329 --no-restore
-            if ($LASTEXITCODE -ne 0) { throw "Unable to enable Eazfuscator for $project." }
-
             $document = [xml](Get-Content $projectPath -Raw)
             $guard = $document.CreateDocumentFragment()
             $guard.InnerXml = @'
