@@ -70,7 +70,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          matrix='[{"runner":"windows-latest","rid":"win-x64","artifact":"windows-x64","output":"win-x64","no_update":false},{"runner":"windows-latest","rid":"win-arm64","artifact":"windows-arm64","output":"win-arm64","no_update":false},{"runner":"windows-latest","rid":"win-x64","artifact":"windows-x64-no-update","output":"win-x64-no-update","no_update":true},{"runner":"windows-latest","rid":"win-arm64","artifact":"windows-arm64-no-update","output":"win-arm64-no-update","no_update":true},{"runner":"ubuntu-24.04","rid":"linux-x64","artifact":"linux-x64","output":"linux-x64","no_update":false},{"runner":"ubuntu-24.04-arm","rid":"linux-arm64","artifact":"linux-arm64","output":"linux-arm64","no_update":false},{"runner":"ubuntu-24.04","rid":"android-arm64","artifact":"android-arm64","output":"android-arm64","no_update":false},{"runner":"macos-15-intel","rid":"osx-x64","artifact":"macos-x64","output":"osx-x64","no_update":false},{"runner":"macos-15","rid":"osx-arm64","artifact":"macos-arm64","output":"osx-arm64","no_update":false},{"runner":"macos-15-intel","rid":"osx-x64","artifact":"macos-x64-no-update","output":"osx-x64-no-update","no_update":true},{"runner":"macos-15","rid":"osx-arm64","artifact":"macos-arm64-no-update","output":"osx-arm64-no-update","no_update":true}]'
+          matrix='[{"runner":"windows-latest","rid":"win-x64","artifact":"windows-x64","output":"win-x64","no_update":false},{"runner":"windows-latest","rid":"win-arm64","artifact":"windows-arm64","output":"win-arm64","no_update":false},{"runner":"windows-latest","rid":"win-x64","artifact":"windows-x64-no-update","output":"win-x64-no-update","no_update":true},{"runner":"windows-latest","rid":"win-arm64","artifact":"windows-arm64-no-update","output":"win-arm64-no-update","no_update":true},{"runner":"ubuntu-24.04","rid":"linux-x64","artifact":"linux-x64","output":"linux-x64","no_update":false},{"runner":"ubuntu-24.04-arm","rid":"linux-arm64","artifact":"linux-arm64","output":"linux-arm64","no_update":false},{"runner":"ubuntu-24.04","rid":"android-arm64","artifact":"android-arm64","output":"android-arm64","no_update":false},{"runner":"ubuntu-24.04","rid":"android-arm64","artifact":"android-arm64-no-update","output":"android-arm64-no-update","no_update":true},{"runner":"macos-15-intel","rid":"osx-x64","artifact":"macos-x64","output":"osx-x64","no_update":false},{"runner":"macos-15","rid":"osx-arm64","artifact":"macos-arm64","output":"osx-arm64","no_update":false},{"runner":"macos-15-intel","rid":"osx-x64","artifact":"macos-x64-no-update","output":"osx-x64-no-update","no_update":true},{"runner":"macos-15","rid":"osx-arm64","artifact":"macos-arm64-no-update","output":"osx-arm64-no-update","no_update":true}]'
           echo "matrix={\"include\":$matrix}" >> "$GITHUB_OUTPUT"
 
   build:
@@ -241,9 +241,9 @@ jobs:
           printf '%s\n' "$temporary_directory/bin" >> "$GITHUB_PATH"
 
       - name: Enable Eazfuscator for CI
-        if: matrix.rid != 'android-arm64'
         shell: pwsh
         env:
+          RID: ${{ matrix.rid }}
           EAZFUSCATOR_NET_LICENSE: ${{ secrets.EAZFUSCATOR_NET_LICENSE }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -254,7 +254,8 @@ jobs:
           # Use the same cross-platform NuGet integration on every runner.
           $env:EAZFUSCATOR_NET_HOME = ''
           'EAZFUSCATOR_NET_HOME=' >> $env:GITHUB_ENV
-          $projects = @($env:APP_PROJECT, 'CoreLib/CoreLib.csproj')
+          $appProject = if ($env:RID -eq 'android-arm64') { 'AcrdpClient.Android/AcrdpClient.Android.csproj' } else { $env:APP_PROJECT }
+          $projects = @($appProject, 'CoreLib/CoreLib.csproj')
           foreach ($project in $projects) {
             $projectPath = Join-Path $env:SOURCE_DIR $project
             if (-not (Test-Path $projectPath -PathType Leaf)) {
@@ -328,10 +329,12 @@ jobs:
         shell: pwsh
         env:
           ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.android_version_code }}
+          NO_UPDATE: ${{ matrix.no_update }}
           ACRDP_ANDROID_KEYSTORE_BASE64: ${{ secrets.ACRDP_ANDROID_KEYSTORE_BASE64 }}
           ACRDP_ANDROID_KEY_ALIAS: ${{ secrets.ACRDP_ANDROID_KEY_ALIAS }}
           ACRDP_ANDROID_STORE_PASSWORD: ${{ secrets.ACRDP_ANDROID_STORE_PASSWORD }}
           ACRDP_ANDROID_KEY_PASSWORD: ${{ secrets.ACRDP_ANDROID_KEY_PASSWORD }}
+          EAZFUSCATOR_NET_LICENSE: ${{ secrets.EAZFUSCATOR_NET_LICENSE }}
         run: |
           $ErrorActionPreference = 'Stop'
           foreach ($name in @('ACRDP_ANDROID_KEYSTORE_BASE64', 'ACRDP_ANDROID_KEY_ALIAS', 'ACRDP_ANDROID_STORE_PASSWORD', 'ACRDP_ANDROID_KEY_PASSWORD')) {
@@ -354,8 +357,13 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Unable to create the Android signing keystore.' }
             [IO.File]::WriteAllBytes($keystore, $keystoreBytes)
             $env:ACRDP_ANDROID_KEYSTORE = $keystore
-            ./packaging/build-package.ps1 -RuntimeIdentifier android-arm64 -ArtifactsDirectory artifacts `
-              -AndroidVersionCode ([int]$env:ANDROID_VERSION_CODE)
+            $packageOptions = @{
+              RuntimeIdentifier = 'android-arm64'
+              ArtifactsDirectory = 'artifacts'
+              AndroidVersionCode = [int]$env:ANDROID_VERSION_CODE
+            }
+            if ($env:NO_UPDATE -eq 'true') { $packageOptions.NoUpdate = $true }
+            ./packaging/build-package.ps1 @packageOptions
           }
           finally {
             [IO.File]::Delete($keystore)
