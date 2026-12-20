@@ -266,8 +266,27 @@ jobs:
             $guard.InnerXml = @'
           <Target Name="VerifyReleaseObfuscation" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'">
             <Error Condition="'$(Configuration)' != 'Release'" Text="Release packaging requires the Release configuration." />
-            <Error Condition="'$(Eazfuscator_NET_Imported)' != 'true' or '$(EazfuscatorSkipExecution)' == 'true' or '$(_Eazfuscator_NET_ExitCode)' != '0'" Text="Eazfuscator did not complete successfully for $(MSBuildProjectName). Refusing to package unprotected assemblies." />
+            <Error Condition="'$(Eazfuscator_NET_Imported)' != 'true' or '$(EazfuscatorSkipExecution)' == 'true'" Text="Eazfuscator is not enabled for $(MSBuildProjectName). Refusing to package unprotected assemblies." />
+            <!-- Incremental project instances may reuse a previously obfuscated output without running Eazfuscator again. -->
+            <GetFileHash Files="$(TargetPath)" Algorithm="SHA256">
+              <Output TaskParameter="Items" ItemName="_ReleaseObfuscationOutput" />
+            </GetFileHash>
+            <ReadLinesFromFile File="$(IntermediateOutputPath)release-obfuscation.sha256" Condition="Exists('$(IntermediateOutputPath)release-obfuscation.sha256')">
+              <Output TaskParameter="Lines" ItemName="_ReleaseObfuscationPreviousHash" />
+            </ReadLinesFromFile>
+            <Error Condition="'$(_ReleaseObfuscationSucceeded)' != 'true' and '@(_ReleaseObfuscationOutput->'%(FileHash)')' != '@(_ReleaseObfuscationPreviousHash)'" Text="Eazfuscator did not complete successfully for $(MSBuildProjectName). Refusing to package unprotected assemblies." />
+            <WriteLinesToFile File="$(IntermediateOutputPath)release-obfuscation.sha256" Lines="@(_ReleaseObfuscationOutput->'%(FileHash)')" Overwrite="true" Condition="'$(_ReleaseObfuscationSucceeded)' == 'true'" />
             <Message Importance="high" Text="Verified Eazfuscator obfuscation: $(MSBuildProjectName)" />
+          </Target>
+          <Target Name="PrepareReleaseObfuscationVerification" BeforeTargets="RunEazfuscator">
+            <PropertyGroup>
+              <_Eazfuscator_NET_ExitCode />
+            </PropertyGroup>
+          </Target>
+          <Target Name="RecordReleaseObfuscationVerification" AfterTargets="RunEazfuscator" Condition="'$(_Eazfuscator_NET_ExitCode)' == '0'">
+            <PropertyGroup>
+              <_ReleaseObfuscationSucceeded>true</_ReleaseObfuscationSucceeded>
+            </PropertyGroup>
           </Target>
           '@
             [void]$document.DocumentElement.AppendChild($guard)
